@@ -1,0 +1,371 @@
+name: Build APK
+on:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Prepare source files
+        run: |
+          cat << 'EOF' > package.json
+          {
+            "name": "iptv-player",
+            "version": "1.0.0",
+            "private": true,
+            "dependencies": {
+              "@capacitor/core": "^6.0.0",
+              "@capacitor/android": "^6.0.0"
+            },
+            "devDependencies": {
+              "@capacitor/cli": "^6.0.0"
+            }
+          }
+          EOF
+
+          cat << 'EOF' > MainActivity.java
+          package com.example.iptv;
+
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.view.WindowInsets;
+          import android.view.WindowInsetsController;
+          import android.view.WindowManager;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  hideSystemUI();
+              }
+
+              @Override
+              public void onWindowFocusChanged(boolean hasFocus) {
+                  super.onWindowFocusChanged(hasFocus);
+                  if (hasFocus) {
+                      hideSystemUI();
+                  }
+              }
+
+              private void hideSystemUI() {
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                      getWindow().setDecorFitsSystemWindows(false);
+                      WindowInsetsController controller = getWindow().getInsetsController();
+                      if (controller != null) {
+                          controller.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                          controller.setSystemBarsBehavior(
+                              WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                          );
+                      }
+                  } else {
+                      getWindow().getDecorView().setSystemUiVisibility(
+                          View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                          | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                          | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                          | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                          | View.SYSTEM_UI_FLAG_FULLSCREEN
+                      );
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > patch-android.py
+          import os
+          import xml.etree.ElementTree as ET
+
+          ANDROID_DIR = "android"
+          MANIFEST_PATH = os.path.join(ANDROID_DIR, "app", "src", "main", "AndroidManifest.xml")
+          JAVA_SRC = os.path.join("native", "MainActivity.java")
+
+          base = os.path.join(ANDROID_DIR, "app", "src", "main", "java")
+          for root, _, files in os.walk(base):
+              if "MainActivity.java" in files:
+                  dest = os.path.join(root, "MainActivity.java")
+                  if os.path.exists(JAVA_SRC):
+                      with open(dest, "r", encoding="utf-8") as f:
+                          pkg = f.readline()
+                      with open(JAVA_SRC, "r", encoding="utf-8") as f:
+                          lines = f.readlines()
+                      if lines and lines[0].startswith("package "):
+                          lines[0] = pkg
+                      with open(dest, "w", encoding="utf-8") as f:
+                          f.writelines(lines)
+                  break
+
+          if os.path.exists(MANIFEST_PATH):
+              ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+              tree = ET.parse(MANIFEST_PATH)
+              app = tree.getroot().find("application")
+              if app is not None:
+                  app.set("{http://schemas.android.com/apk/res/android}usesCleartextTraffic", "true")
+              tree.write(MANIFEST_PATH, encoding="utf-8", xml_declaration=True)
+          EOF
+
+          cat << 'EOF' > index.html
+          <!DOCTYPE html>
+          <html lang="ar" dir="rtl">
+          <head>
+            <meta charset="UTF-8" />
+            <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+            <title>IPTV Player</title>
+            <style>
+              :root {
+                --bg: #0b0f17;
+                --panel: #131b2b;
+                --card: #1a2438;
+                --accent: #2563eb;
+                --text: #f8fafc;
+                --muted: #94a3b8;
+              }
+              * { box-sizing: border-box; }
+              html, body {
+                margin: 0; padding: 0;
+                width: 100vw; height: 100dvh;
+                overflow: hidden;
+                background: var(--bg); color: var(--text);
+                font-family: system-ui, -apple-system, sans-serif;
+              }
+              .app { display: flex; flex-direction: column; width: 100%; height: 100dvh; }
+              .top-bar {
+                display: flex; align-items: center; justify-content: space-between;
+                padding: 8px 12px; background: var(--panel); gap: 8px;
+                border-bottom: 1px solid rgba(255,255,255,0.08);
+              }
+              .tabs { display: flex; gap: 6px; }
+              .tab-btn {
+                border: 0; padding: 8px 14px; border-radius: 8px;
+                background: var(--card); color: var(--muted); cursor: pointer; font-weight: 600;
+              }
+              .tab-btn.active { background: var(--accent); color: #fff; }
+              .content { flex: 1; overflow-y: auto; padding: 12px; }
+              .section { display: none; height: 100%; }
+              .section.active { display: flex; flex-direction: column; gap: 10px; }
+              .player-box {
+                position: relative; width: 100%; aspect-ratio: 16 / 9; max-height: 55dvh;
+                background: #000; border-radius: 12px; overflow: hidden;
+              }
+              video { width: 100%; height: 100%; object-fit: contain; }
+              .channel-controls {
+                display: flex; align-items: center; justify-content: space-between;
+                gap: 8px; background: var(--panel); padding: 8px 12px; border-radius: 10px;
+              }
+              .ctrl-btn {
+                border: 0; padding: 10px 16px; border-radius: 8px;
+                background: var(--accent); color: #fff; font-weight: 700; cursor: pointer;
+              }
+              .current-ch { font-weight: 700; text-align: center; flex: 1; }
+              .cats { display: flex; gap: 6px; flex-wrap: wrap; }
+              .cat-chip {
+                border: 1px solid rgba(255,255,255,0.12); background: var(--card);
+                color: var(--text); padding: 6px 12px; border-radius: 999px; cursor: pointer;
+              }
+              .cat-chip.active { background: var(--accent); border-color: var(--accent); }
+              .channels-grid {
+                display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+                gap: 8px; overflow-y: auto; padding-bottom: 12px;
+              }
+              .ch-card {
+                background: var(--card); padding: 12px; border-radius: 10px;
+                cursor: pointer; border: 2px solid transparent; text-align: center;
+              }
+              .ch-card.active { border-color: var(--accent); background: #1e2d4a; }
+              .matches-header {
+                display: flex; align-items: center; justify-content: space-between;
+                background: var(--panel); padding: 10px 12px; border-radius: 10px;
+              }
+              .matches-list { display: flex; flex-direction: column; gap: 8px; }
+              .match-card {
+                display: flex; align-items: center; justify-content: space-between;
+                background: var(--card); padding: 12px; border-radius: 10px;
+              }
+              .match-meta { color: var(--muted); font-size: 0.85rem; }
+            </style>
+          </head>
+          <body>
+            <div class="app">
+              <div class="top-bar">
+                <div class="tabs">
+                  <button class="tab-btn active" data-tab="tv">القنوات</button>
+                  <button class="tab-btn" data-tab="matches">جدول المباريات</button>
+                </div>
+                <span id="statusBadge" class="match-meta">جاهز</span>
+              </div>
+              <div class="content">
+                <section id="tab-tv" class="section active">
+                  <div class="player-box">
+                    <video id="videoPlayer" controls autoplay playsinline></video>
+                  </div>
+                  <div class="channel-controls">
+                    <button class="ctrl-btn" id="prevChBtn">السابقة</button>
+                    <div class="current-ch" id="currentChannelName">اختر قناة</div>
+                    <button class="ctrl-btn" id="nextChBtn">التالية</button>
+                  </div>
+                  <div class="cats" id="categoriesBar"></div>
+                  <div class="channels-grid" id="channelsGrid"></div>
+                </section>
+                <section id="tab-matches" class="section">
+                  <div class="matches-header">
+                    <div>
+                      <strong>مباريات اليوم (تحديث تلقائي كل 5 دقائق)</strong>
+                      <div class="match-meta" id="lastUpdate">لم يتم التحديث بعد</div>
+                    </div>
+                    <button class="ctrl-btn" id="refreshMatchesBtn">تحديث الآن</button>
+                  </div>
+                  <div class="matches-list" id="matchesList"></div>
+                </section>
+              </div>
+            </div>
+            <script>
+              const CHANNELS = [
+                { name: "قناة رياضية 1", category: "رياضة", url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8" },
+                { name: "قناة رياضية 2", category: "رياضة", url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8" },
+                { name: "قناة إخبارية", category: "أخبار", url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8" },
+                { name: "قناة ترفيهية", category: "ترفيه", url: "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8" }
+              ];
+              let selectedCategory = "الكل";
+              let currentIndex = 0;
+              const videoEl = document.getElementById("videoPlayer");
+              const currentChannelNameEl = document.getElementById("currentChannelName");
+              const channelsGridEl = document.getElementById("channelsGrid");
+              const categoriesBarEl = document.getElementById("categoriesBar");
+
+              document.querySelectorAll(".tab-btn").forEach(btn => {
+                btn.addEventListener("click", () => {
+                  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+                  document.querySelectorAll(".section").forEach(s => s.classList.remove("active"));
+                  btn.classList.add("active");
+                  document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+                });
+              });
+
+              function getFilteredChannels() {
+                if (selectedCategory === "الكل") return CHANNELS;
+                return CHANNELS.filter(c => c.category === selectedCategory);
+              }
+
+              function playChannel(channel) {
+                if (!channel) return;
+                videoEl.src = channel.url;
+                videoEl.play().catch(() => {});
+                currentChannelNameEl.textContent = `${channel.name} (${channel.category})`;
+                document.querySelectorAll(".ch-card").forEach(card => {
+                  card.classList.toggle("active", card.dataset.name === channel.name);
+                });
+              }
+
+              function stepChannel(delta) {
+                const list = getFilteredChannels();
+                if (!list.length) return;
+                currentIndex = (currentIndex + delta + list.length) % list.length;
+                playChannel(list[currentIndex]);
+              }
+
+              document.getElementById("prevChBtn").addEventListener("click", () => stepChannel(-1));
+              document.getElementById("nextChBtn").addEventListener("click", () => stepChannel(1));
+              document.addEventListener("keydown", (e) => {
+                if (e.key === "ArrowRight") stepChannel(-1);
+                if (e.key === "ArrowLeft") stepChannel(1);
+              });
+
+              function renderCategories() {
+                const cats = ["الكل", ...new Set(CHANNELS.map(c => c.category))];
+                categoriesBarEl.innerHTML = "";
+                cats.forEach(cat => {
+                  const chip = document.createElement("button");
+                  chip.className = "cat-chip" + (cat === selectedCategory ? " active" : "");
+                  chip.textContent = cat;
+                  chip.addEventListener("click", () => {
+                    selectedCategory = cat;
+                    currentIndex = 0;
+                    renderCategories();
+                    renderChannels();
+                  });
+                  categoriesBarEl.appendChild(chip);
+                });
+              }
+
+              function renderChannels() {
+                const list = getFilteredChannels();
+                channelsGridEl.innerHTML = "";
+                list.forEach((ch, idx) => {
+                  const card = document.createElement("div");
+                  card.className = "ch-card" + (idx === currentIndex ? " active" : "");
+                  card.dataset.name = ch.name;
+                  card.innerHTML = `<div><strong>${ch.name}</strong></div><div class="match-meta">${ch.category}</div>`;
+                  card.addEventListener("click", () => {
+                    currentIndex = idx;
+                    playChannel(ch);
+                  });
+                  channelsGridEl.appendChild(card);
+                });
+              }
+
+              async function loadMatches() {
+                const matchesListEl = document.getElementById("matchesList");
+                const lastUpdateEl = document.getElementById("lastUpdate");
+                const today = new Date().toISOString().slice(0, 10);
+                try {
+                  const res = await fetch(`https://www.thesportsdb.com/api/v1/json/123/eventsday.php?d=${today}&s=Soccer`);
+                  const data = await res.json();
+                  const events = data.events || [];
+                  matchesListEl.innerHTML = "";
+                  if (!events.length) {
+                    matchesListEl.innerHTML = `<div class="match-card">لا توجد مباريات كرة قدم مسجلة اليوم في المصدر المجاني.</div>`;
+                  } else {
+                    events.slice(0, 30).forEach(ev => {
+                      const card = document.createElement("div");
+                      card.className = "match-card";
+                      card.innerHTML = `
+                        <div>
+                          <strong>${ev.strEvent}</strong>
+                          <div class="match-meta">${ev.strLeague || ""}</div>
+                        </div>
+                        <div class="match-meta">${ev.strTime || ""}</div>
+                      `;
+                      matchesListEl.appendChild(card);
+                    });
+                  }
+                  lastUpdateEl.textContent = "آخر تحديث: " + new Date().toLocaleTimeString("ar-IQ");
+                } catch (err) {
+                  matchesListEl.innerHTML = `<div class="match-card">تعذر جلب المباريات حالياً، سيتم المحاولة تلقائياً.</div>`;
+                }
+              }
+
+              document.getElementById("refreshMatchesBtn").addEventListener("click", loadMatches);
+              renderCategories();
+              renderChannels();
+              loadMatches();
+              setInterval(loadMatches, 5 * 60 * 1000);
+            </script>
+          </body>
+          </html>
+          EOF
+      - name: Arrange files
+        run: |
+          mkdir -p www scripts native
+          cp index.html www/index.html
+          cp patch-android.py scripts/patch-android.py
+          cp MainActivity.java native/MainActivity.java
+      - run: npm install
+      - run: npx cap add android
+      - run: python3 scripts/patch-android.py
+      - run: npx cap sync android
+      - name: Build
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IPTV-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
